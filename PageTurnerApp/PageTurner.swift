@@ -61,8 +61,10 @@ class RemoteManager: ObservableObject {
     private var authAt = Date.distantPast
     private var lastTurnAt = Date.distantPast
 
-    // 音量键监测
+    // 音量键监测（KVO 监听 outputVolume，iOS 公开的稳定方式）
     private var volumeView: MPVolumeView?
+    private var volumeObservation: NSKeyValueObservation?
+    private var notificationTokens: [NSObjectProtocol] = []
     private var lastVolume: Float = -1
     private var resettingVolume = false
 
@@ -122,12 +124,13 @@ class RemoteManager: ObservableObject {
         playSilence()
         setupVolumeKeys()
         // 回到前台/进入后台都确保静音音频在播，维持后台音频会话，熄屏也能收按键
-        NotificationCenter.default.addObserver(
+        let t1 = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.keepAlive() }
-        NotificationCenter.default.addObserver(
+        let t2 = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.keepAlive() }
+        notificationTokens = [t1, t2]
         isRunning = true
         status = "已启动，熄屏可用"
     }
@@ -144,14 +147,16 @@ class RemoteManager: ObservableObject {
         c.pauseCommand.removeTarget(nil)
         c.nextTrackCommand.removeTarget(nil)
         c.previousTrackCommand.removeTarget(nil)
-        NotificationCenter.default.removeObserver(self)
+        for t in notificationTokens { NotificationCenter.default.removeObserver(t) }
+        notificationTokens = []
+        volumeObservation?.invalidate(); volumeObservation = nil
         volumeView?.removeFromSuperview(); volumeView = nil
         try? AVAudioSession.sharedInstance().setActive(false)
         isRunning = false; status = "已停止"
     }
 
     // MARK: - 音量键翻页
-    // iOS 无法直接监听音量键，改为监听 outputVolume 变化；每次翻页后把音量悄悄拉回 0.5，
+    // iOS 无法直接监听音量键，改用 KVO 观察 outputVolume；每次翻页后把音量悄悄拉回 0.5，
     // 这样音量不会走到头失效。音量+ = 下一页，音量- = 上一页。
     private func setupVolumeKeys() {
         let vv = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 1, height: 1))
@@ -165,16 +170,14 @@ class RemoteManager: ObservableObject {
         }
         volumeView = vv
         lastVolume = AVAudioSession.sharedInstance().outputVolume
-        NotificationCenter.default.addObserver(
-            forName: AVAudioSession.volumeDidChangeNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] _ in self?.volumeChanged() }
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            guard let self = self, let new = change.newValue else { return }
+            DispatchQueue.main.async { self.handleVolumeChange(new) }
+        }
     }
 
-    private func volumeChanged() {
+    private func handleVolumeChange(_ cur: Float) {
         guard !resettingVolume else { return }
-        let cur = AVAudioSession.sharedInstance().outputVolume
         if lastVolume < 0 { lastVolume = cur; return }
         let delta = cur - lastVolume
         if abs(delta) < 0.01 { return }
@@ -288,7 +291,7 @@ class RemoteManager: ObservableObject {
             }
             var sr = URLRequest(url: stateURL)
             if let ck = ck { sr.setValue(ck, forHTTPHeaderField: "Cookie") }
-            URLSession.shared.dataTask(with: sr) { d, r, e in
+            URLSession.shared.dataTask(with: sr) { [weak self] d, r, e in
                 guard let self = self else { done(false); return }
                 if let e = e {
                     self.setStatus("状态请求失败：\(e.localizedDescription)"); done(false); return
@@ -342,4 +345,3 @@ class RemoteManager: ObservableObject {
         } catch { setStatus("音频会话失败：\(error.localizedDescription)") }
     }
 }
-
