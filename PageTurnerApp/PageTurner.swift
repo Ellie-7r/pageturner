@@ -149,28 +149,32 @@ class RemoteManager: ObservableObject {
     }
 
     private func playSilence() {
-        let rate: Int32 = 44100, ch: Int16 = 1, bits: Int16 = 16
-        let byteRate = rate * ch * bits / 8, blockAlign = ch * bits / 8
-        let dataSize: Int32 = rate * 2
+        // 用 Int 计算，写 WAV 头时再显式转成定长类型，避免 Swift 混合整型报错
+        let rate = 44100
+        let ch = 1
+        let bits = 16
+        let byteRate = rate * ch * bits / 8
+        let blockAlign = ch * bits / 8
+        let dataSize = rate * 2
         var d = Data()
         d.append(contentsOf: Array("RIFF".utf8))
         d.append(contentsOf: withUnsafeBytes(of: UInt32(36 + dataSize).littleEndian) { Array($0) })
         d.append(contentsOf: Array("WAVEfmt ".utf8))
         d.append(contentsOf: withUnsafeBytes(of: UInt32(16).littleEndian) { Array($0) })
         d.append(contentsOf: withUnsafeBytes(of: UInt16(1).littleEndian) { Array($0) })
-        d.append(contentsOf: withUnsafeBytes(of: ch.littleEndian) { Array($0) })
-        d.append(contentsOf: withUnsafeBytes(of: rate.littleEndian) { Array($0) })
-        d.append(contentsOf: withUnsafeBytes(of: byteRate.littleEndian) { Array($0) })
-        d.append(contentsOf: withUnsafeBytes(of: UInt16(blockAlign).littleEndian) { Array($0) })
-        d.append(contentsOf: withUnsafeBytes(of: bits.littleEndian) { Array($0) })
+        d.append(contentsOf: withUnsafeBytes(of: Int16(ch).littleEndian) { Array($0) })
+        d.append(contentsOf: withUnsafeBytes(of: Int32(rate).littleEndian) { Array($0) })
+        d.append(contentsOf: withUnsafeBytes(of: Int32(byteRate).littleEndian) { Array($0) })
+        d.append(contentsOf: withUnsafeBytes(of: Int16(blockAlign).littleEndian) { Array($0) })
+        d.append(contentsOf: withUnsafeBytes(of: Int16(bits).littleEndian) { Array($0) })
         d.append(contentsOf: Array("data".utf8))
         d.append(contentsOf: withUnsafeBytes(of: UInt32(dataSize).littleEndian) { Array($0) })
-        d.append(Data(count: Int(dataSize)))
+        d.append(Data(count: dataSize))
         do {
             audioPlayer = try AVAudioPlayer(data: d)
             audioPlayer?.numberOfLoops = -1
             audioPlayer?.volume = 0
             audioPlayer?.play()
-        } catch { status = "音频会话失败：\(error.localizedDescription)" }
+        } catch { setStatus("音频会话失败：\(error.localizedDescription)") }
     }
 }
