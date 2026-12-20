@@ -65,18 +65,21 @@ struct ContentView: View {
                     }
                     .frame(height: 390)
 
+                    Text("版本 v6 · 1220-2105")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                        .frame(maxWidth: .infinity, alignment: .center)
+
+                    Text("最近按键：\(remote.lastKey)")
+                        .font(.caption)
+                        .foregroundColor(.blue)
+                        .frame(maxWidth: .infinity, alignment: .center)
+
                     Text(remote.status)
                         .font(.system(.caption, design: .monospaced))
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 4)
-
-                    if remote.isRunning {
-                        Text("最近按键：\(remote.lastKey)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
+                        .padding(.top, 2)
                 }
 
                 Section("连接与监听") {
@@ -155,17 +158,16 @@ class RemoteManager: ObservableObject {
     private var cookie: String?
     private var token: String?
     private var authAt = Date.distantPast
-    private var lastTurnAt = Date.distantPast
 
     // 音量键监测（KVO 监听 outputVolume，iOS 公开的稳定方式）
     private var volumeView: MPVolumeView?
     private var volumeObservation: NSKeyValueObservation?
     private var notificationTokens: [NSObjectProtocol] = []
     private var lastVolume: Float = -1
-    private var resettingVolume = false
+    private var ignoreVolumeUntil = Date.distantPast
     private var pendingTap: DispatchWorkItem?
-    private var lastCenterTapAt = Date.distantPast
-    private var lastMultiTapAt = Date.distantPast
+    private var tapCount = 0
+    private var lastTapAt = Date.distantPast
     private var restoreWork: DispatchWorkItem?
 
     init() {
@@ -193,14 +195,6 @@ class RemoteManager: ObservableObject {
 
     private func brief(_ s: String) -> String { String(s.prefix(160)) }
 
-    // 防抖：单击/双击偶尔被系统拆成多个事件，150ms 内只翻一次
-    private func throttledTurn(_ dir: String) {
-        let now = Date()
-        if now.timeIntervalSince(lastTurnAt) < 0.15 { return }
-        lastTurnAt = now
-        turn(dir)
-    }
-
     func testLogin() {
         ensureAuth { [weak self] ok in
             if ok { self?.setStatus("连接成功，可以翻页了") }
@@ -217,14 +211,16 @@ class RemoteManager: ObservableObject {
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.isEnabled = true
         c.pauseCommand.isEnabled = true
+        c.togglePlayPauseCommand.isEnabled = true
         c.nextTrackCommand.isEnabled = true
         c.previousTrackCommand.isEnabled = true
-        // 恢复第一版可靠通道：播放/暂停=中间单击→下一页；next/previous=双击/三击→上一页
-        c.playCommand.addTarget { [weak self] _ in self?.onCenterTap(); return .success }
-        c.pauseCommand.addTarget { [weak self] _ in self?.onCenterTap(); return .success }
-        // 耳机双击/三击（或系统发来的 next/previous）直接上一页
-        c.nextTrackCommand.addTarget { [weak self] _ in self?.onMultiTap("线控双击"); return .success }
-        c.previousTrackCommand.addTarget { [weak self] _ in self?.onMultiTap("线控三击"); return .success }
+        // 直接映射，零推断：单击=下一页，双击=上一页，三击=上一页
+        // source 里带原始命令名，界面会显示，便于确认系统到底发了什么
+        c.playCommand.addTarget { [weak self] _ in self?.page("next", source: "play"); return .success }
+        c.pauseCommand.addTarget { [weak self] _ in self?.page("next", source: "pause"); return .success }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in self?.page("next", source: "toggle"); return .success }
+        c.nextTrackCommand.addTarget { [weak self] _ in self?.page("prev", source: "nextTrack"); return .success }
+        c.previousTrackCommand.addTarget { [weak self] _ in self?.page("prev", source: "previousTrack"); return .success }
         playSilence()
         setupVolumeKeys()
         // 回到前台/进入后台都确保静音音频在播，维持后台音频会话，熄屏也能收按键
@@ -239,23 +235,11 @@ class RemoteManager: ObservableObject {
         status = "已启动，熄屏可用"
     }
 
-    // 中间单击立即下一页；双击由系统 nextTrackCommand 通道处理为上一页
-    private func onCenterTap() {
-        turn("next")
-        setLastKey("中间单击 → 下一页")
-        restorePlaybackSoon()
-    }
-
-    // 双击/三击：取消排队的单击，直接翻上一页；0.35s 内不重复触发
-    private func onMultiTap(_ label: String) {
-        let now = Date()
-        if now.timeIntervalSince(lastMultiTapAt) < 0.35 { return }
-        lastMultiTapAt = now
-        lastCenterTapAt = .distantPast
-        pendingTap?.cancel()
-        pendingTap = nil
-        turn("prev")
-        setLastKey("\(label) → 上一页")
+    // 唯一翻页入口：方向由调用处写死，界面显示原始命令名便于定位
+    private func page(_ dir: String, source: String) {
+        let label = dir == "next" ? "下一页" : "上一页"
+        setLastKey("\(source) → \(label)")
+        turn(dir)
         restorePlaybackSoon()
     }
 
@@ -291,15 +275,17 @@ class RemoteManager: ObservableObject {
         audioPlayer?.stop(); audioPlayer = nil
         pendingTap?.cancel(); pendingTap = nil
         restoreWork?.cancel(); restoreWork = nil
-        lastCenterTapAt = .distantPast
-        lastMultiTapAt = .distantPast
+        tapCount = 0
+        lastTapAt = .distantPast
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.isEnabled = false
         c.pauseCommand.isEnabled = false
+        c.togglePlayPauseCommand.isEnabled = false
         c.nextTrackCommand.isEnabled = false
         c.previousTrackCommand.isEnabled = false
         c.playCommand.removeTarget(nil)
         c.pauseCommand.removeTarget(nil)
+        c.togglePlayPauseCommand.removeTarget(nil)
         c.nextTrackCommand.removeTarget(nil)
         c.previousTrackCommand.removeTarget(nil)
         for t in notificationTokens { NotificationCenter.default.removeObserver(t) }
@@ -332,30 +318,24 @@ class RemoteManager: ObservableObject {
     }
 
     private func handleVolumeChange(_ cur: Float) {
-        // 复位引起的音量变化直接忽略，不参与翻页判定
-        guard !resettingVolume else { return }
+        let now = Date()
+        // 忽略窗口内只更新基准、不翻页：这里到达的几乎都是我们复位音量产生的事件
+        if now < ignoreVolumeUntil {
+            lastVolume = cur
+            return
+        }
         if lastVolume < 0 { lastVolume = cur; return }
         let delta = cur - lastVolume
-        if abs(delta) < 0.005 { return }
         lastVolume = cur
+        // 幅度过滤：真实按键约一个台阶（0.02~0.15），复位的大跳变被挡掉
+        if abs(delta) < 0.02 || abs(delta) > 0.15 { return }
         let dir = delta > 0 ? "next" : "prev"
+        // 把原始 delta 带进显示：装一次就能看出系统给的是正还是负
         let sign = delta > 0 ? "+" : "-"
-        let label = dir == "next" ? "下一页" : "上一页"
-        setLastKey("音量" + sign + " → " + label)
-        // 短步长内只翻一次，避免一格变化触发多次
-        if Date().timeIntervalSince(lastTurnAt) < 0.25 { return }
-        lastTurnAt = Date()
-        turn(dir)
-        // 复位事件在部分机型会延迟到达，锁 1 秒并先把 lastVolume 设为目标值，
-        // 让延迟到达的复位事件 delta=0 被忽略，不再被误判成下一次“音量+”
-        resettingVolume = true
-        lastVolume = 0.5
+        page(dir, source: String(format: "音量%@%.3f", sign, Double(abs(delta))))
+        // 翻页后把音量静默拉回中点，并屏蔽接下来 0.8 秒的所有音量事件
+        ignoreVolumeUntil = now.addingTimeInterval(0.8)
         setOutputVolume(0.5)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self = self else { return }
-            self.lastVolume = AVAudioSession.sharedInstance().outputVolume
-            self.resettingVolume = false
-        }
     }
 
     private func setOutputVolume(_ value: Float) {
