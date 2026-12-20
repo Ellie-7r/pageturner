@@ -65,7 +65,7 @@ struct ContentView: View {
                     }
                     .frame(height: 390)
 
-                    Text("版本 v6 · 1220-2105")
+                    Text("版本 v7 · 1220-2224")
                         .font(.caption2)
                         .foregroundColor(.orange)
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -367,12 +367,15 @@ class RemoteManager: ObservableObject {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue(token, forHTTPHeaderField: "X-VD-Token")
             if let ck = self.cookie { req.setValue(ck, forHTTPHeaderField: "Cookie") }
+            // 关键：必须把方向写进 body，否则服务端按默认“下一页”处理
+            let reqBody = "{\"dir\":\"\(dir)\"}"
+            req.httpBody = reqBody.data(using: .utf8)
             URLSession.shared.dataTask(with: req) { data, resp, error in
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 let body = String(data: data ?? Data(), encoding: .utf8) ?? ""
                 let msg: String
                 if let e = error { msg = "请求失败：\(e.localizedDescription)" }
-                else if code == 200 { msg = "已翻页 \(dir)" }
+                else if code == 200 { msg = "已翻页 \(dir) [\(reqBody)]" }
                 else if code == 423 { msg = "Kindle 已锁屏，先在设备上解锁" }
                 else { msg = "HTTP \(code)：\(self.brief(body))" }
                 self.setStatus(msg)
