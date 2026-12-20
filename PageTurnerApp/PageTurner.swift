@@ -61,9 +61,9 @@ struct ContentView: View {
                             .frame(width: (geo.size.width - 10) * 0.75)
                             .buttonStyle(PageButtonStyle(color: Color(hex: 0x2B7BFF)))
                         }
-                        .frame(width: geo.size.width, height: 130)
+                        .frame(width: geo.size.width, height: 390)
                     }
-                    .frame(height: 130)
+                    .frame(height: 390)
 
                     Text(remote.status)
                         .font(.system(.caption, design: .monospaced))
@@ -87,9 +87,19 @@ struct ContentView: View {
                 }
 
                 Section("按键映射") {
-                    Text("音量+ 或 中间单击 → 下一页\n音量- 或 中间双击 → 上一页\n熄屏后仍可操作：保持 App 在后台运行，直接按音量键或耳机线控即可。静音模式下音量键可能无效，请用耳机线控。")
-                        .font(.caption)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text("音量+").frame(width: 40, alignment: .leading)
+                            Text("或 中间单击 → 下一页")
+                        }
+                        HStack(spacing: 6) {
+                            Text("音量-").frame(width: 40, alignment: .leading)
+                            Text("或 中间双击 → 上一页")
+                        }
+                        Text("熄屏后仍可操作：保持 App 在后台运行，直接按音量键或耳机线控即可。静音模式下音量键可能无效，请用耳机线控。")
+                    }
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section {
@@ -199,7 +209,7 @@ class RemoteManager: ObservableObject {
 
     func start() {
         let s = AVAudioSession.sharedInstance()
-        try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? s.setCategory(.playback, mode: .default)
         try? s.setActive(true)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: "翻页遥控器", MPMediaItemPropertyArtist: "运行中"
@@ -209,7 +219,7 @@ class RemoteManager: ObservableObject {
         c.pauseCommand.isEnabled = true
         c.nextTrackCommand.isEnabled = true
         c.previousTrackCommand.isEnabled = true
-        // 中间单击：延迟 420ms；期间若收到第二次线控事件就取消，改判为上一页
+        // 恢复第一版可靠通道：播放/暂停=中间单击→下一页；next/previous=双击/三击→上一页
         c.playCommand.addTarget { [weak self] _ in self?.onCenterTap(); return .success }
         c.pauseCommand.addTarget { [weak self] _ in self?.onCenterTap(); return .success }
         // 耳机双击/三击（或系统发来的 next/previous）直接上一页
@@ -229,31 +239,11 @@ class RemoteManager: ObservableObject {
         status = "已启动，熄屏可用"
     }
 
-    // 中间按键：420ms 内第二次点击视为双击，取消单击并翻上一页
+    // 中间单击立即下一页；双击由系统 nextTrackCommand 通道处理为上一页
     private func onCenterTap() {
-        let now = Date()
-        if now.timeIntervalSince(lastMultiTapAt) < 0.35 { return }
-        let isDouble = now.timeIntervalSince(lastCenterTapAt) < 0.38
-        lastCenterTapAt = now
-        if isDouble {
-            onMultiTap("中间双击")
-            return
-        }
-        scheduleSingleTap()
+        turn("next")
+        setLastKey("中间单击 → 下一页")
         restorePlaybackSoon()
-    }
-
-    private func scheduleSingleTap() {
-        pendingTap?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            self.pendingTap = nil
-            self.turn("next")
-            self.setLastKey("中间单击 → 下一页")
-            self.restorePlaybackSoon()
-        }
-        pendingTap = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
     }
 
     // 双击/三击：取消排队的单击，直接翻上一页；0.35s 内不重复触发
@@ -356,10 +346,12 @@ class RemoteManager: ObservableObject {
         if Date().timeIntervalSince(lastTurnAt) < 0.25 { return }
         lastTurnAt = Date()
         turn(dir)
-        // 立即把音量复位到中点并锁住，防止下一次按键因音量到顶/到底而失效
+        // 复位事件在部分机型会延迟到达，锁 1 秒并先把 lastVolume 设为目标值，
+        // 让延迟到达的复位事件 delta=0 被忽略，不再被误判成下一次“音量+”
         resettingVolume = true
+        lastVolume = 0.5
         setOutputVolume(0.5)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self else { return }
             self.lastVolume = AVAudioSession.sharedInstance().outputVolume
             self.resettingVolume = false
