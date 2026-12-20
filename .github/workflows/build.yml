@@ -14,6 +14,15 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Set up app icon and project config
+        run: |
+          mkdir -p PageTurnerApp/Assets.xcassets/AppIcon.appiconset
+          ICON=$(find . -maxdepth 4 \( -iname 'AppIcon.png' -o -iname 'PageTurnerIcon.png' \) | head -1)
+          if [ -z "$ICON" ]; then echo "::error::AppIcon.png not found in repo"; exit 1; fi
+          cp "$ICON" PageTurnerApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          echo "ewogICJpbWFnZXMiOiBbCiAgICB7CiAgICAgICJmaWxlbmFtZSI6ICJBcHBJY29uLnBuZyIsCiAgICAgICJpZGlvbSI6ICJ1bml2ZXJzYWwiLAogICAgICAicGxhdGZvcm0iOiAiaW9zIiwKICAgICAgInNpemUiOiAiMTAyNHgxMDI0IgogICAgfQogIF0sCiAgImluZm8iOiB7ICJhdXRob3IiOiAieGNvZGUiLCAidmVyc2lvbiI6IDEgfQp9Cg==" | base64 -D > PageTurnerApp/Assets.xcassets/AppIcon.appiconset/Contents.json
+          echo "bmFtZTogUGFnZVR1cm5lcgpvcHRpb25zOgogIGJ1bmRsZUlkUHJlZml4OiBjb20uZXhhbXBsZQogIGRlcGxveW1lbnRUYXJnZXQ6CiAgICBpT1M6ICIxNS4wIgogIGdlbmVyYXRlZFByb2plY3RGaWxlRXh0ZW5zaW9uOiB4Y29kZXByb2oKCnNldHRpbmdzOgogIGNvbmZpZ3M6CiAgICBSZWxlYXNlOgogICAgICBTV0lGVF9WRVJTSU9OOiAiNS4wIgogICAgICBDT0RFX1NJR05JTkdfQUxMT1dFRDogIk5PIgogICAgICBDT0RFX1NJR05JTkdfUkVRVUlSRUQ6ICJOTyIKICAgICAgSVBIT05FT1NfREVQTE9ZTUVOVF9UQVJHRVQ6ICIxNS4wIgogICAgICBUQVJHRVRFRF9ERVZJQ0VfRkFNSUxZOiAiMSwyIgogICAgICBQUk9EVUNUX0JVTkRMRV9JREVOVElGSUVSOiAiY29tLmV4YW1wbGUucGFnZXR1cm5lciIKICAgICAgQVNTRVRDQVRBTE9HX0NPTVBJTEVSX0FQUElDT05fTkFNRTogQXBwSWNvbgoKdGFyZ2V0czoKICBQYWdlVHVybmVyOgogICAgdHlwZTogYXBwbGljYXRpb24KICAgIHBsYXRmb3JtOiBpT1MKICAgIHNvdXJjZXM6CiAgICAgIC0gcGF0aDogUGFnZVR1cm5lci5zd2lmdAogICAgICAtIHBhdGg6IEFzc2V0cy54Y2Fzc2V0cwogICAgaW5mbzoKICAgICAgcGF0aDogSW5mby5wbGlzdAogICAgICBwcm9wZXJ0aWVzOgogICAgICAgIENGQnVuZGxlRGlzcGxheU5hbWU6IOe/u+mhtemBpeaOp+WZqAogICAgICAgIENGQnVuZGxlSWRlbnRpZmllcjogY29tLmV4YW1wbGUucGFnZXR1cm5lcgogICAgICAgIENGQnVuZGxlU2hvcnRWZXJzaW9uU3RyaW5nOiAiMS4wIgogICAgICAgIENGQnVuZGxlVmVyc2lvbjogIjEiCiAgICAgICAgTFNSZXF1aXJlc0lQaG9uZU9TOiB0cnVlCiAgICAgICAgVUlMYXVuY2hTY3JlZW46IHt9CiAgICAgICAgVUlSZXF1aXJlZERldmljZUNhcGFiaWxpdGllczoKICAgICAgICAgIC0gYXJtNjQKICAgICAgICBVSVN1cHBvcnRlZEludGVyZmFjZU9yaWVudGF0aW9uczoKICAgICAgICAgIC0gVUlJbnRlcmZhY2VPcmllbnRhdGlvblBvcnRyYWl0CiAgICAgICAgTlNBcHBUcmFuc3BvcnRTZWN1cml0eToKICAgICAgICAgIE5TQWxsb3dzQXJiaXRyYXJ5TG9hZHM6IHRydWUKICAgICAgICBVSUJhY2tncm91bmRNb2RlczoKICAgICAgICAgIC0gYXVkaW8K" | base64 -D > PageTurnerApp/project.yml
+
       - name: Generate Xcode project
         run: xcodegen generate --spec PageTurnerApp/project.yml
 
