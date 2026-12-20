@@ -10,6 +10,9 @@ struct PageTurnerApp: App {
 
 struct ContentView: View {
     @StateObject private var remote = RemoteManager()
+    @FocusState private var focusedField: Field?
+    private enum Field: Hashable { case host, pin }
+
     var body: some View {
         NavigationView {
             Form {
@@ -17,30 +20,114 @@ struct ContentView: View {
                     TextField("Kindle IP，例如 192.168.1.23", text: $remote.host)
                         .autocapitalization(.none)
                         .keyboardType(.numbersAndPunctuation)
+                        .submitLabel(.done)
+                        .focused($focusedField, equals: .host)
+                        .onSubmit { focusedField = nil }
                     SecureField("传输网页 PIN", text: $remote.pin)
                         .keyboardType(.numberPad)
-                    Button("清除历史记录") { remote.clearHistory() }
-                        .foregroundColor(.red)
+                        .submitLabel(.done)
+                        .focused($focusedField, equals: .pin)
+                        .onSubmit { focusedField = nil }
                 }
-                Section {
-                    Button("测试连接") { remote.testLogin() }
+
+                Section("快捷翻页") {
+                    GeometryReader { geo in
+                        HStack(spacing: 10) {
+                            Button {
+                                remote.turn("prev")
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.title)
+                                    Text("上一页")
+                                        .font(.headline)
+                                }
+                            }
+                            .frame(width: (geo.size.width - 10) * 0.25)
+                            .buttonStyle(PageButtonStyle(color: .gray))
+
+                            Button {
+                                remote.turn("next")
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.title)
+                                    Text("下一页")
+                                        .font(.headline.bold())
+                                }
+                            }
+                            .frame(width: (geo.size.width - 10) * 0.75)
+                            .buttonStyle(PageButtonStyle(color: Color(hex: 0x2B7BFF)))
+                        }
+                        .frame(width: geo.size.width, height: 130)
+                    }
+                    .frame(height: 130)
+
+                    Text(remote.status)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 4)
+
+                    if remote.isRunning {
+                        Text("最近按键：\(remote.lastKey)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                }
+
+                Section("连接与监听") {
+                    Button("连接") { remote.testLogin() }
                     Button(remote.isRunning ? "停止监听" : "启动监听") {
                         if remote.isRunning { remote.stop() } else { remote.start() }
                     }
-                    Button("测试下一页") { remote.turn("next") }
-                    Button("测试上一页") { remote.turn("prev") }
                 }
-                Section("状态") {
-                    Text(remote.status).foregroundColor(.secondary)
-                        .font(.system(.caption, design: .monospaced))
-                }
+
                 Section("按键映射") {
-                    Text("音量+ / 中间按一下 = 下一页；音量- / 中间双击 = 上一页。熄屏也能用（静音模式下音量键无效，请用线控）。IP 和 PIN 会自动记住，可手动改或清除。")
+                    Text("音量+ 或 中间单击 → 下一页\n音量- 或 中间双击 → 上一页\n熄屏后仍可操作：保持 App 在后台运行，直接按音量键或耳机线控即可。静音模式下音量键可能无效，请用耳机线控。")
                         .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section {
+                    Button("清除历史记录") { remote.clearHistory() }
+                        .foregroundColor(.red)
                 }
             }
             .navigationTitle("翻页遥控器")
+            .toolbar {
+                ToolbarItem(placement: .keyboard) {
+                    Button("完成") { focusedField = nil }
+                }
+            }
         }
+    }
+}
+
+private struct PageButtonStyle: ButtonStyle {
+    let color: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(configuration.isPressed ? color.opacity(0.72) : color)
+            .cornerRadius(18)
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .shadow(color: color.opacity(0.25), radius: configuration.isPressed ? 2 : 8, y: configuration.isPressed ? 1 : 4)
+    }
+}
+
+private extension Color {
+    init(hex: UInt32) {
+        self.init(.sRGB,
+                  red: Double((hex >> 16) & 0xff) / 255,
+                  green: Double((hex >> 8) & 0xff) / 255,
+                  blue: Double(hex & 0xff) / 255,
+                  opacity: 1)
     }
 }
 
@@ -49,11 +136,10 @@ class RemoteManager: ObservableObject {
     @Published var host: String = "" {
         didSet { UserDefaults.standard.set(host, forKey: "pt_host") }
     }
-    @Published var pin: String = "" {
-        didSet { UserDefaults.standard.set(pin, forKey: "pt_pin") }
-    }
+    @Published var pin: String = ""
     @Published var isRunning = false
     @Published var status = "未启动"
+    @Published var lastKey = "无"
 
     private var audioPlayer: AVAudioPlayer?
     private var cookie: String?
@@ -67,10 +153,14 @@ class RemoteManager: ObservableObject {
     private var notificationTokens: [NSObjectProtocol] = []
     private var lastVolume: Float = -1
     private var resettingVolume = false
+    private var pendingTap: DispatchWorkItem?
+    private var lastCenterTapAt = Date.distantPast
+    private var lastMultiTapAt = Date.distantPast
+    private var restoreWork: DispatchWorkItem?
 
     init() {
         host = UserDefaults.standard.string(forKey: "pt_host") ?? ""
-        pin = UserDefaults.standard.string(forKey: "pt_pin") ?? ""
+        pin = ""
     }
 
     func clearHistory() {
@@ -115,12 +205,16 @@ class RemoteManager: ObservableObject {
             MPMediaItemPropertyTitle: "翻页遥控器", MPMediaItemPropertyArtist: "运行中"
         ]
         let c = MPRemoteCommandCenter.shared()
-        // 中间按一下：正在播放时系统发 pause，暂停时发 play —— 两个都当下一页
-        c.playCommand.addTarget { [weak self] _ in self?.throttledTurn("next"); return .success }
-        c.pauseCommand.addTarget { [weak self] _ in self?.throttledTurn("next"); return .success }
-        // 中间双击 = 上一页；三击也归到上一页
-        c.nextTrackCommand.addTarget { [weak self] _ in self?.throttledTurn("prev"); return .success }
-        c.previousTrackCommand.addTarget { [weak self] _ in self?.throttledTurn("prev"); return .success }
+        c.playCommand.isEnabled = true
+        c.pauseCommand.isEnabled = true
+        c.nextTrackCommand.isEnabled = true
+        c.previousTrackCommand.isEnabled = true
+        // 中间单击：延迟 420ms；期间若收到第二次线控事件就取消，改判为上一页
+        c.playCommand.addTarget { [weak self] _ in self?.onCenterTap(); return .success }
+        c.pauseCommand.addTarget { [weak self] _ in self?.onCenterTap(); return .success }
+        // 耳机双击/三击（或系统发来的 next/previous）直接上一页
+        c.nextTrackCommand.addTarget { [weak self] _ in self?.onMultiTap("线控双击"); return .success }
+        c.previousTrackCommand.addTarget { [weak self] _ in self?.onMultiTap("线控三击"); return .success }
         playSilence()
         setupVolumeKeys()
         // 回到前台/进入后台都确保静音音频在播，维持后台音频会话，熄屏也能收按键
@@ -135,14 +229,85 @@ class RemoteManager: ObservableObject {
         status = "已启动，熄屏可用"
     }
 
-    private func keepAlive() {
+    // 中间按键：420ms 内第二次点击视为双击，取消单击并翻上一页
+    private func onCenterTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastMultiTapAt) < 0.35 { return }
+        let isDouble = now.timeIntervalSince(lastCenterTapAt) < 0.38
+        lastCenterTapAt = now
+        if isDouble {
+            onMultiTap("中间双击")
+            return
+        }
+        scheduleSingleTap()
+        restorePlaybackSoon()
+    }
+
+    private func scheduleSingleTap() {
+        pendingTap?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.pendingTap = nil
+            self.turn("next")
+            self.setLastKey("中间单击 → 下一页")
+            self.restorePlaybackSoon()
+        }
+        pendingTap = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+    }
+
+    // 双击/三击：取消排队的单击，直接翻上一页；0.35s 内不重复触发
+    private func onMultiTap(_ label: String) {
+        let now = Date()
+        if now.timeIntervalSince(lastMultiTapAt) < 0.35 { return }
+        lastMultiTapAt = now
+        lastCenterTapAt = .distantPast
+        pendingTap?.cancel()
+        pendingTap = nil
+        turn("prev")
+        setLastKey("\(label) → 上一页")
+        restorePlaybackSoon()
+    }
+
+    private func setLastKey(_ s: String) {
+        DispatchQueue.main.async { self.lastKey = s }
+    }
+
+    // 系统会把静音音频的播放/暂停交给线控，若不主动拉回来，第二次按键就收不到
+    private func restorePlaybackSoon() {
+        restoreWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.restorePlaybackNow() }
+        restoreWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    private func restorePlaybackNow() {
         try? AVAudioSession.sharedInstance().setActive(true)
-        if let p = audioPlayer, !p.isPlaying { p.play() }
+        if let p = audioPlayer {
+            if !p.isPlaying { p.play() }
+        } else {
+            playSilence()
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: "翻页遥控器", MPMediaItemPropertyArtist: "运行中"
+        ]
+    }
+
+    private func keepAlive() {
+        restorePlaybackSoon()
     }
 
     func stop() {
         audioPlayer?.stop(); audioPlayer = nil
+        pendingTap?.cancel(); pendingTap = nil
+        restoreWork?.cancel(); restoreWork = nil
+        lastCenterTapAt = .distantPast
+        lastMultiTapAt = .distantPast
         let c = MPRemoteCommandCenter.shared()
+        c.playCommand.isEnabled = false
+        c.pauseCommand.isEnabled = false
+        c.nextTrackCommand.isEnabled = false
+        c.previousTrackCommand.isEnabled = false
         c.playCommand.removeTarget(nil)
         c.pauseCommand.removeTarget(nil)
         c.nextTrackCommand.removeTarget(nil)
@@ -177,18 +342,27 @@ class RemoteManager: ObservableObject {
     }
 
     private func handleVolumeChange(_ cur: Float) {
+        // 复位引起的音量变化直接忽略，不参与翻页判定
         guard !resettingVolume else { return }
         if lastVolume < 0 { lastVolume = cur; return }
         let delta = cur - lastVolume
-        if abs(delta) < 0.01 { return }
+        if abs(delta) < 0.005 { return }
         lastVolume = cur
-        throttledTurn(delta > 0 ? "next" : "prev")
+        let dir = delta > 0 ? "next" : "prev"
+        let sign = delta > 0 ? "+" : "-"
+        let label = dir == "next" ? "下一页" : "上一页"
+        setLastKey("音量" + sign + " → " + label)
+        // 短步长内只翻一次，避免一格变化触发多次
+        if Date().timeIntervalSince(lastTurnAt) < 0.25 { return }
+        lastTurnAt = Date()
+        turn(dir)
+        // 立即把音量复位到中点并锁住，防止下一次按键因音量到顶/到底而失效
         resettingVolume = true
         setOutputVolume(0.5)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self = self else { return }
-            self.resettingVolume = false
             self.lastVolume = AVAudioSession.sharedInstance().outputVolume
+            self.resettingVolume = false
         }
     }
 
